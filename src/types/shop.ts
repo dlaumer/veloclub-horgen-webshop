@@ -13,6 +13,7 @@ export interface Product {
     code: string;
     images: string[];
     image3d?: string; // HTML embed code for 3D viewer per color variant
+    justStock?: string; // per color: 'yes' = enforce stock, otherwise pre-orders allowed
     sizes: Array<{
       name: string;
       stock: number;

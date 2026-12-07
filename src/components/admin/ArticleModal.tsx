@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, Trash2, ArrowUp, ArrowDown, Upload, ChevronLeft, ChevronRight, GripVertical } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,8 @@ import { Label } from "@/components/ui/label";
 import { useTranslation } from "@/hooks/useTranslation";
 import { useToast } from "@/hooks/use-toast";
 import { useAdminAuth } from "@/contexts/AdminAuthContext";
-import { fmtMoney } from "@/lib/adminFormat";
+import { useLanguage } from "@/contexts/LanguageContext";
+import { fmtMoney, fmtDateTime } from "@/lib/adminFormat";
 import { cn } from "@/lib/utils";
 import { EnrichedArticle } from "@/types/admin";
 import { CategorySelect } from "@/components/admin/CategorySelect";
@@ -24,6 +25,10 @@ import {
   articleFileUrl,
   addArticleImages,
   setArticleImageOrder,
+  createStockAdjustment,
+  listStockAdjustmentsForArticle,
+  listAllArticleItems,
+  StockAdjustmentInput,
 } from "@/lib/adminApi";
 
 interface ArticleModalProps {
@@ -44,7 +49,9 @@ type EditForm = Omit<ArticleRecord, "id" | "article_number" | "images">;
 
 // A row in the size/stock editor. `id` present = an existing article_items
 // record (edit or mark for delete); `id` absent = a new size not yet saved.
-type EditItem = { id?: string; size: string; stock: number; removed?: boolean };
+// `originalStock` is the stock when editing started (0 for a new size) - used
+// to detect manual stock changes and log them to stock_adjustments on save.
+type EditItem = { id?: string; size: string; stock: number; originalStock: number; removed?: boolean };
 
 // The selling price isn't hand-entered anymore - it's derived from the
 // cost/wholesale price so that, after the payment processor's cut, the
@@ -58,6 +65,19 @@ const PAYMENT_PERCENT_FEE = 0.029;
 function calcPriceFromCost(costPrice: number): number {
   const cost = Number(costPrice) || 0;
   return Math.floor((cost + PAYMENT_FIXED_FEE) / (1 - PAYMENT_PERCENT_FEE)) + 1;
+}
+
+// Orders sizes for the "add size" suggestions: known clothing sizes in their
+// natural order first, then everything else (kids ranges, shoe sizes, ...)
+// alphabetically with numeric awareness.
+const CLOTHING_SIZE_ORDER = ["XXS", "XS", "S", "M", "L", "XL", "XXL", "3XL", "4XL", "5XL"];
+function compareSizes(a: string, b: string): number {
+  const ia = CLOTHING_SIZE_ORDER.indexOf(a.toUpperCase());
+  const ib = CLOTHING_SIZE_ORDER.indexOf(b.toUpperCase());
+  if (ia !== -1 && ib !== -1) return ia - ib;
+  if (ia !== -1) return -1;
+  if (ib !== -1) return 1;
+  return a.localeCompare(b, undefined, { numeric: true });
 }
 
 const Field = ({ label, children }: { label: string; children: ReactNode }) => (
@@ -77,9 +97,26 @@ export const ArticleModal = ({
   const { t } = useTranslation();
   const { toast } = useToast();
   const { auth } = useAdminAuth();
+  const { language } = useLanguage();
   const queryClient = useQueryClient();
+  const [stockReason, setStockReason] = useState("");
+
+  const historyQuery = useQuery({
+    queryKey: ["stock-adjustments", article?.articleNumber],
+    queryFn: () => listStockAdjustmentsForArticle(auth!.token, article!.articleNumber),
+    enabled: !!auth && !!article,
+  });
 
   const [editing, setEditing] = useState(false);
+
+  // Every size that has ever been used on any article - offered as
+  // suggestions when adding a size (free text still works too).
+  const allItemsQuery = useQuery({
+    queryKey: ["all-article-items"],
+    queryFn: () => listAllArticleItems(auth!.token),
+    enabled: !!auth && editing,
+    staleTime: 60_000,
+  });
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -160,9 +197,22 @@ export const ArticleModal = ({
     setRecordId(null);
     setNewSize("");
     setNewStock("");
+    setStockReason("");
     setImageFilenames([]);
     setImageBusy(false);
   };
+
+  // Manual stock changes made in this edit session: existing sizes whose
+  // stock differs from when editing started, new sizes with a non-zero
+  // stock, and removed sizes that still had stock. Each becomes one
+  // stock_adjustments entry on save.
+  const stockChanges = items
+    .map((it) => {
+      const oldStock = it.originalStock;
+      const newStock = it.removed ? 0 : it.stock;
+      return { size: it.size, oldStock, newStock };
+    })
+    .filter((c) => c.oldStock !== c.newStock);
 
   const handleClose = () => {
     resetEditState();
@@ -196,7 +246,7 @@ export const ArticleModal = ({
         notes: rec.notes || "",
         sort_order: rec.sort_order,
       });
-      setItems(rawItems.map((it) => ({ id: it.id, size: it.size, stock: it.stock })));
+      setItems(rawItems.map((it) => ({ id: it.id, size: it.size, stock: it.stock, originalStock: it.stock })));
       setImageFilenames(rec.images || []);
       setEditing(true);
     } catch (err) {
@@ -251,7 +301,7 @@ export const ArticleModal = ({
   const addSize = () => {
     const size = newSize.trim();
     if (!size) return;
-    setItems((its) => [...its, { size, stock: Number(newStock) || 0 }]);
+    setItems((its) => [...its, { size, stock: Number(newStock) || 0, originalStock: 0 }]);
     setNewSize("");
     setNewStock("");
   };
@@ -315,6 +365,11 @@ export const ArticleModal = ({
 
   const save = async () => {
     if (!auth || !recordId || !form) return;
+    const reason = stockReason.trim();
+    if (stockChanges.length > 0 && !reason) {
+      toast({ variant: "destructive", description: t("adminStockReasonRequired") });
+      return;
+    }
     setSaving(true);
     try {
       // price is never hand-edited (see the disabled field above) - always
@@ -341,6 +396,31 @@ export const ArticleModal = ({
             sort_order: order,
           });
         }
+      }
+
+      // Log every manual stock change (append-only history). The stock
+      // itself is already saved at this point, so if logging fails we say so
+      // separately instead of reporting the whole save as failed.
+      if (stockChanges.length > 0) {
+        const adminName = auth.record.name || auth.record.email;
+        try {
+          for (const c of stockChanges) {
+            const entry: StockAdjustmentInput = {
+              article_number: article.articleNumber,
+              article_name: form.name,
+              color_name: form.color_name,
+              size: c.size,
+              old_stock: c.oldStock,
+              new_stock: c.newStock,
+              reason,
+              admin_name: adminName,
+            };
+            await createStockAdjustment(auth.token, entry);
+          }
+        } catch {
+          toast({ variant: "destructive", description: t("adminStockHistoryError") });
+        }
+        await queryClient.invalidateQueries({ queryKey: ["stock-adjustments", article.articleNumber] });
       }
 
       // the read-only view (ArticlesPanel/this modal's display mode) is
@@ -588,6 +668,51 @@ export const ArticleModal = ({
                 );
               })}
             </div>
+
+            <div className="text-[11px] text-[hsl(220_13%_55%)] uppercase tracking-wide mt-5 mb-2">
+              {t("adminStockHistory")}
+            </div>
+            {historyQuery.data && historyQuery.data.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[12px] border-collapse">
+                  <thead>
+                    <tr className="text-left text-[hsl(220_13%_55%)]">
+                      <th className="font-medium py-1 pr-2">{t("adminStockHistoryDate")}</th>
+                      <th className="font-medium py-1 pr-2">{t("adminSize")}</th>
+                      <th className="font-medium py-1 pr-2">{t("adminStockHistoryOld")}</th>
+                      <th className="font-medium py-1 pr-2">{t("adminStockHistoryNew")}</th>
+                      <th className="font-medium py-1 pr-2">{t("adminStockHistoryReason")}</th>
+                      <th className="font-medium py-1">{t("adminStockHistoryBy")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {historyQuery.data.map((h) => {
+                      const diff = h.new_stock - h.old_stock;
+                      return (
+                        <tr key={h.id} className="border-t border-[hsl(220_13%_92%)] align-top">
+                          <td className="py-1.5 pr-2 whitespace-nowrap">{fmtDateTime(h.created, language)}</td>
+                          <td className="py-1.5 pr-2">{h.size}</td>
+                          <td className="py-1.5 pr-2">{h.old_stock}</td>
+                          <td className="py-1.5 pr-2 whitespace-nowrap">
+                            {h.new_stock}{" "}
+                            <span className={diff < 0 ? "text-[hsl(0_74%_45%)]" : "text-[hsl(150_45%_30%)]"}>
+                              ({diff > 0 ? "+" : "−"}
+                              {Math.abs(diff)})
+                            </span>
+                          </td>
+                          <td className="py-1.5 pr-2 break-words">{h.reason}</td>
+                          <td className="py-1.5">{h.admin_name}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="text-[12.5px] text-[hsl(220_13%_55%)]">
+                {historyQuery.isLoading ? t("adminLoadingDetails") : t("adminStockHistoryEmpty")}
+              </div>
+            )}
           </>
         )}
 
@@ -851,8 +976,14 @@ export const ArticleModal = ({
                       value={it.stock}
                       onChange={(e) => updateItemStock(i, Number(e.target.value))}
                       onFocus={(e) => e.target.select()}
-                      className="h-8"
+                      className={cn("h-8", it.stock !== it.originalStock && "border-[hsl(35_80%_60%)] bg-[hsl(40_90%_96%)]")}
                     />
+                    {it.stock !== it.originalStock && (
+                      <span className="text-[11px] text-[hsl(35_80%_35%)] whitespace-nowrap shrink-0">
+                        {t("adminStockWas")} {it.originalStock} ({it.stock - it.originalStock > 0 ? "+" : "−"}
+                        {Math.abs(it.stock - it.originalStock)})
+                      </span>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"
@@ -867,12 +998,24 @@ export const ArticleModal = ({
                 });
               })()}
               <div className="flex items-center gap-2 mt-1">
+                {/* Native input + datalist: pick from every size used so far
+                    (click the field / press the down arrow to see them) or
+                    just type a brand-new one. */}
                 <Input
+                  list="article-size-suggestions"
                   placeholder={t("adminSize")}
                   value={newSize}
                   onChange={(e) => setNewSize(e.target.value)}
-                  className="h-8 w-20"
+                  className="h-8 w-28"
                 />
+                <datalist id="article-size-suggestions">
+                  {Array.from(new Set((allItemsQuery.data || []).map((it) => it.size.trim()).filter(Boolean)))
+                    .filter((sz) => !items.some((it) => !it.removed && it.size.toLowerCase() === sz.toLowerCase()))
+                    .sort(compareSizes)
+                    .map((sz) => (
+                      <option key={sz} value={sz} />
+                    ))}
+                </datalist>
                 <Input
                   type="number"
                   placeholder="0"
@@ -890,6 +1033,17 @@ export const ArticleModal = ({
                   <Plus className="w-3.5 h-3.5" />
                 </Button>
               </div>
+              {stockChanges.length > 0 && (
+                <div className="mt-2">
+                  <Field label={`${t("adminStockReasonLabel")} *`}>
+                    <Input
+                      value={stockReason}
+                      onChange={(e) => setStockReason(e.target.value)}
+                      placeholder={t("adminStockReasonPlaceholder")}
+                    />
+                  </Field>
+                </div>
+              )}
             </div>
 
             <div className="flex justify-between items-center gap-2 mt-3">

@@ -115,7 +115,9 @@ export const ProductModal = ({ product, isOpen, cartItems, onClose, onAddToCart 
 
   const selectedSizeData = availableSizes.find((s) => s.name === selectedSize);
   const selectedSizeStock = selectedSizeData?.stock || 0;
-  const enforceStockLimit = product.justStock === "yes";
+  // "Just sell stock" is set per color (each color is its own article in the
+  // admin), so a pre-order-enabled color must not unlock the other colors.
+  const enforceStockLimit = (selectedColorData?.justStock ?? product.justStock) === "yes";
   const quantityAlreadyInCart = cartItems
     .filter((item) => item.productId === product.id && item.colorId === selectedColorData?.id && item.size === selectedSize)
     .reduce((sum, item) => sum + item.quantity, 0);

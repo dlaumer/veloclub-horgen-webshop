@@ -22,6 +22,7 @@ export type Product = {
     code: string;
     images: string[];
     image3d?: string; // per-color 3D embed - /api/stock returns this per color, not just per product
+    justStock?: string; // per color (each color is its own article)
     sizes: Array<{
       name: SizeKey;
       stock: number;

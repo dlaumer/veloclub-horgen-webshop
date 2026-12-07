@@ -323,29 +323,42 @@ export type LogRecord = {
   admin_name?: string;
 };
 
-/** Fetches all orders, newest first. PocketBase caps perPage at 500. */
+/**
+ * Fetches EVERY record of a collection by walking all pages. PocketBase caps
+ * perPage at 500, so a single request silently drops everything past the
+ * 500th record - which is exactly what made newer orders show no articles
+ * once order_items grew past 500 rows. `query` is the query string without
+ * perPage/page (e.g. "sort=-created&expand=article").
+ */
+async function fetchAllRecords<T>(token: string, collection: string, query: string): Promise<T[]> {
+  const perPage = 500;
+  const all: T[] = [];
+  let page = 1;
+  let totalPages = 1;
+  do {
+    const sep = query ? `${query}&` : "";
+    const json = await pbFetch<{ items: T[]; totalPages: number }>(
+      `/api/collections/${collection}/records?${sep}perPage=${perPage}&page=${page}`,
+      token,
+    );
+    all.push(...json.items);
+    totalPages = json.totalPages || 1;
+    page++;
+  } while (page <= totalPages);
+  return all;
+}
+
+/** Fetches all orders, newest first. */
 export async function listOrders(token: string): Promise<OrderRecord[]> {
-  const json = await pbFetch<{ items: OrderRecord[] }>(
-    `/api/collections/orders/records?sort=-placed_at&perPage=500`,
-    token,
-  );
-  return json.items;
+  return fetchAllRecords<OrderRecord>(token, "orders", "sort=-placed_at,id");
 }
 
 export async function listOrderItems(token: string): Promise<OrderItemRecord[]> {
-  const json = await pbFetch<{ items: OrderItemRecord[] }>(
-    `/api/collections/order_items/records?perPage=500&expand=article`,
-    token,
-  );
-  return json.items;
+  return fetchAllRecords<OrderItemRecord>(token, "order_items", "sort=id&expand=article");
 }
 
 export async function listLogs(token: string): Promise<LogRecord[]> {
-  const json = await pbFetch<{ items: LogRecord[] }>(
-    `/api/collections/logs/records?sort=-created&perPage=500`,
-    token,
-  );
-  return json.items;
+  return fetchAllRecords<LogRecord>(token, "logs", "sort=-created,id");
 }
 
 export async function updateOrder(
@@ -628,6 +641,46 @@ export async function createArticleItem(
 
 export async function deleteArticleItem(token: string, id: string): Promise<void> {
   await pbFetch<unknown>(`/api/collections/article_items/records/${id}`, token, { method: "DELETE" });
+}
+
+// ---------------------------------------------------------------------
+// Stock adjustments: append-only history of manual stock corrections made
+// in the article editor (see pb_migrations/1783915000_create_stock_adjustments.js).
+// ---------------------------------------------------------------------
+
+export type StockAdjustmentRecord = {
+  id: string;
+  article_number: string;
+  article_name: string;
+  color_name: string;
+  size: string;
+  old_stock: number;
+  new_stock: number;
+  reason: string;
+  admin_name: string;
+  created: string;
+};
+
+export type StockAdjustmentInput = Omit<StockAdjustmentRecord, "id" | "created">;
+
+export async function createStockAdjustment(token: string, data: StockAdjustmentInput): Promise<StockAdjustmentRecord> {
+  return pbFetch<StockAdjustmentRecord>(`/api/collections/stock_adjustments/records`, token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+export async function listStockAdjustmentsForArticle(
+  token: string,
+  articleNumber: string,
+): Promise<StockAdjustmentRecord[]> {
+  const filter = encodeURIComponent(`article_number = "${articleNumber}"`);
+  const json = await pbFetch<{ items: StockAdjustmentRecord[] }>(
+    `/api/collections/stock_adjustments/records?filter=${filter}&perPage=100&sort=-created`,
+    token,
+  );
+  return json.items;
 }
 
 // ---------------------------------------------------------------------
