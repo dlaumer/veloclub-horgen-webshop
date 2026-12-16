@@ -3,10 +3,11 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAdminAuth } from "@/contexts/AdminAuthContext";
 import { useTranslation } from "@/hooks/useTranslation";
 import { useToast } from "@/hooks/use-toast";
+import { useProgressiveList } from "@/hooks/useProgressiveList";
 import {
-  listOrders,
-  listOrderItems,
-  listLogs,
+  listOrdersPage,
+  listOrderItemsPage,
+  listLogsPage,
   updateOrder,
   cancelOrder,
   exchangeOrderItem,
@@ -20,7 +21,13 @@ import {
   setArticleSortOrders,
   ArticleRecord,
 } from "@/lib/adminApi";
-import { exportOrdersToXlsx, exportStockToXlsx } from "@/lib/exportXlsx";
+import {
+  exportOrdersToXlsx,
+  exportStockToXlsx,
+  exportArticleSizesToXlsx,
+  filenamePart,
+  filenameLabel,
+} from "@/lib/exportXlsx";
 import { fetchStock } from "@/lib/stockApi";
 import { inRange, RangeMode, rangeFilenameLabel } from "@/lib/adminFormat";
 import { assetUrl } from "@/lib/assetUrl";
@@ -34,6 +41,7 @@ import { OrderModal } from "@/components/admin/OrderModal";
 import { CancelOrderDialog } from "@/components/admin/CancelOrderDialog";
 import { ArticleModal } from "@/components/admin/ArticleModal";
 import { PromoCodesModal } from "@/components/admin/PromoCodesModal";
+import { StockImportModal } from "@/components/admin/StockImportModal";
 import { MobileTabBar, MobileTab } from "@/components/admin/MobileTabBar";
 
 const PLACEHOLDER_IMG = assetUrl("/placeholder.svg");
@@ -58,20 +66,24 @@ const AdminDashboard = () => {
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [cancelNote, setCancelNote] = useState("");
   const [promoCodesOpen, setPromoCodesOpen] = useState(false);
+  const [stockImportOpen, setStockImportOpen] = useState(false);
 
-  const ordersQuery = useQuery({
+  // Orders, order items and logs load newest-first: page 1 (the newest 500)
+  // shows immediately, older pages follow in the background - see
+  // useProgressiveList.
+  const ordersQuery = useProgressiveList({
     queryKey: ["admin-orders"],
-    queryFn: () => listOrders(token),
+    fetchPage: (page) => listOrdersPage(token, page),
     refetchInterval: 30000,
   });
-  const orderItemsQuery = useQuery({
+  const orderItemsQuery = useProgressiveList({
     queryKey: ["admin-order-items"],
-    queryFn: () => listOrderItems(token),
+    fetchPage: (page) => listOrderItemsPage(token, page),
     refetchInterval: 30000,
   });
-  const logsQuery = useQuery({
+  const logsQuery = useProgressiveList({
     queryKey: ["admin-logs"],
-    queryFn: () => listLogs(token),
+    fetchPage: (page) => listLogsPage(token, page),
     refetchInterval: 30000,
   });
   const stockQuery = useQuery({
@@ -515,12 +527,39 @@ const AdminDashboard = () => {
   // exportXlsx.ts for the column layout (mirrors the legacy Lagerbestand/
   // Bestellungen sheets).
   const handleExportOrders = () => {
+    // Older orders/items are still streaming in in the background - an export
+    // now would silently miss them.
+    if (ordersQuery.loadingMore || orderItemsQuery.loadingMore) {
+      toast({ description: t("adminLoadingOlder") });
+      return;
+    }
     if (filteredOrders.length === 0) {
       toast({ description: t("adminExportEmpty") });
       return;
     }
-    const label = rangeFilenameLabel(rangeMode, new Date(), customFrom, customTo);
+    // period + search text (if any) go into the filename
+    const label = filenameLabel(
+      rangeFilenameLabel(rangeMode, new Date(), customFrom, customTo),
+      filenamePart(search),
+    );
     exportOrdersToXlsx(filteredOrders, label);
+  };
+
+  // "Articles per size": ordered quantities for the selected period (and
+  // search), or - preOrderOnly - the current negative stock per size.
+  const handleExportSizes = (preOrderOnly: boolean) => {
+    const label = filenameLabel(
+      rangeFilenameLabel(rangeMode, new Date(), customFrom, customTo),
+      filenamePart(search),
+    );
+    const ok = exportArticleSizesToXlsx(
+      rawArticlesQuery.data || [],
+      rawArticleItemsQuery.data || [],
+      filteredOrders,
+      label,
+      preOrderOnly,
+    );
+    if (!ok) toast({ description: t("adminExportEmpty") });
   };
 
   const handleExportStock = () => {
@@ -532,7 +571,12 @@ const AdminDashboard = () => {
     }
     const rawArticleIds = new Set(rawArticles.map((a) => a.id));
     const items = (rawArticleItemsQuery.data || []).filter((it) => rawArticleIds.has(it.article));
-    exportStockToXlsx(rawArticles, items);
+    // category tab + search text (if any) go into the filename
+    exportStockToXlsx(
+      rawArticles,
+      items,
+      filenameLabel(articleCategory === "all" ? "" : filenamePart(articleCategory), filenamePart(search)),
+    );
   };
 
   // "Umtausch" (exchange) - lets staff swap an order line to a different
@@ -796,6 +840,7 @@ const AdminDashboard = () => {
             }}
             onSelectOrder={setSelectedOrderId}
             onExport={handleExportOrders}
+            onExportSizes={handleExportSizes}
           />
         </div>
 
@@ -823,6 +868,7 @@ const AdminDashboard = () => {
             onMoveProduct={handleMoveProduct}
             movingProductId={movingProductId}
             onExport={handleExportStock}
+            onImport={() => setStockImportOpen(true)}
           />
         </div>
       </div>
@@ -869,6 +915,12 @@ const AdminDashboard = () => {
         returnCategoryOptions={returnCategoryOptions}
       />
       <PromoCodesModal open={promoCodesOpen} onClose={() => setPromoCodesOpen(false)} />
+      <StockImportModal
+        open={stockImportOpen}
+        onClose={() => setStockImportOpen(false)}
+        articles={rawArticlesQuery.data || []}
+        items={rawArticleItemsQuery.data || []}
+      />
     </div>
   );
 };

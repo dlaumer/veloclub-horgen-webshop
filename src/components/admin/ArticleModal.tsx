@@ -1040,6 +1040,9 @@ export const ArticleModal = ({
                       value={stockReason}
                       onChange={(e) => setStockReason(e.target.value)}
                       placeholder={t("adminStockReasonPlaceholder")}
+                      required
+                      aria-required="true"
+                      className={!stockReason.trim() ? "border-[hsl(0_74%_70%)]" : undefined}
                     />
                   </Field>
                 </div>
@@ -1061,7 +1064,11 @@ export const ArticleModal = ({
                 <Button type="button" variant="outline" onClick={resetEditState} disabled={saving || deleting}>
                   {t("adminCancel")}
                 </Button>
-                <Button type="button" onClick={save} disabled={saving || deleting}>
+                <Button
+                  type="button"
+                  onClick={save}
+                  disabled={saving || deleting || (stockChanges.length > 0 && !stockReason.trim())}
+                >
                   {saving ? t("adminSaving") : t("adminSave")}
                 </Button>
               </div>

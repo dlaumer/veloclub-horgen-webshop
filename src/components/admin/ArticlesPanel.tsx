@@ -1,5 +1,6 @@
-import { useMemo } from "react";
-import { ArrowUp, ArrowDown, Download } from "lucide-react";
+import { useMemo, useState } from "react";
+import { ArrowUp, ArrowDown, Download, Upload } from "lucide-react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useTranslation } from "@/hooks/useTranslation";
 import { EnrichedArticle } from "@/types/admin";
 import { fmtMoney } from "@/lib/adminFormat";
@@ -23,6 +24,7 @@ interface ArticlesPanelProps {
   onMoveProduct?: (productId: string, direction: -1 | 1) => void;
   movingProductId?: string | null;
   onExport: () => void;
+  onImport: () => void;
 }
 
 export const ArticlesPanel = ({
@@ -35,8 +37,20 @@ export const ArticlesPanel = ({
   onMoveProduct,
   movingProductId = null,
   onExport,
+  onImport,
 }: ArticlesPanelProps) => {
   const { t } = useTranslation();
+
+  // In the "all" view one row stands for a whole product (all its colors);
+  // clicking it opens this picker first so the right color's article is
+  // opened (each color is its own article).
+  const [colorPickerProductId, setColorPickerProductId] = useState<string | null>(null);
+  const pickerColors = colorPickerProductId ? articles.filter((a) => a.productId === colorPickerProductId) : [];
+
+  const handleProductClick = (art: EnrichedArticle, colorCount: number) => {
+    if (colorCount > 1) setColorPickerProductId(art.productId);
+    else onSelectArticle(art.id);
+  };
 
   // In reorder mode, collapse the flat per-color-variant list down to one
   // row per product (using its first-seen color variant to represent it) -
@@ -69,6 +83,15 @@ export const ArticlesPanel = ({
             className="flex items-center justify-center w-7 h-7 rounded-md text-[hsl(220_13%_45%)] hover:bg-[hsl(210_30%_95%)] shrink-0"
           >
             <Download className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onImport}
+            title={t("adminImportStock")}
+            aria-label={t("adminImportStock")}
+            className="flex items-center justify-center w-7 h-7 rounded-md text-[hsl(220_13%_45%)] hover:bg-[hsl(210_30%_95%)] shrink-0"
+          >
+            <Upload className="w-4 h-4" />
           </button>
         </div>
         <div className="flex gap-1.5 flex-wrap">
@@ -130,7 +153,7 @@ export const ArticlesPanel = ({
                     </button>
                   </div>
                   <div
-                    onClick={() => onSelectArticle(art.id)}
+                    onClick={() => handleProductClick(art, colorCount)}
                     className="flex gap-2.5 items-center min-w-0 flex-1 cursor-pointer"
                   >
                     <img
@@ -217,6 +240,47 @@ export const ArticlesPanel = ({
           <div className="py-4 text-center text-[hsl(220_13%_55%)] text-[13px]">{t("adminNoResults")}</div>
         )}
       </div>
+
+      <Dialog open={!!colorPickerProductId} onOpenChange={(o) => !o && setColorPickerProductId(null)}>
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-[380px] p-6">
+          <DialogHeader>
+            <DialogTitle className="text-[16px]">{pickerColors[0]?.name}</DialogTitle>
+          </DialogHeader>
+          <div className="text-[12.5px] text-[hsl(220_13%_55%)] -mt-2">{t("adminPickColor")}</div>
+          <div className="flex flex-col gap-2">
+            {pickerColors.map((c) => {
+              const total = c.sizes.reduce((s, sz) => s + sz.stock, 0);
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    setColorPickerProductId(null);
+                    onSelectArticle(c.id);
+                  }}
+                  className="flex items-center gap-3 px-3.5 py-2.5 rounded-[10px] border border-[hsl(220_13%_90%)] bg-white hover:bg-[hsl(210_30%_97%)] text-left"
+                >
+                  <img
+                    src={c.image}
+                    alt=""
+                    className="w-10 h-10 rounded-lg object-cover shrink-0 border border-[hsl(220_13%_90%)] bg-[hsl(210_30%_97%)]"
+                  />
+                  <span
+                    className="w-3.5 h-3.5 rounded-full shrink-0 border border-black/10"
+                    style={{ background: c.colorCode || "#e5e5e5" }}
+                  />
+                  <div className="flex flex-col min-w-0 flex-1">
+                    <span className="text-[13.5px] font-semibold">{c.colorName}</span>
+                    <span className="text-[11.5px] text-[hsl(220_13%_55%)]">
+                      {c.articleNumber} · {total} {t("adminInStock")}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

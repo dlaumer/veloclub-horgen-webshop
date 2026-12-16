@@ -324,42 +324,36 @@ export type LogRecord = {
 };
 
 /**
- * Fetches EVERY record of a collection by walking all pages. PocketBase caps
- * perPage at 500, so a single request silently drops everything past the
- * 500th record - which is exactly what made newer orders show no articles
- * once order_items grew past 500 rows. `query` is the query string without
- * perPage/page (e.g. "sort=-created&expand=article").
+ * One page of a collection, NEWEST FIRST. PocketBase caps perPage at 500, so
+ * a single request silently drops everything past the 500th record - which is
+ * exactly what made newer orders show no articles once order_items grew past
+ * 500 rows. The dashboard (see useProgressiveList) loads page 1 right away,
+ * so the newest records show up immediately, and then pulls in the older
+ * pages in the background.
  */
-async function fetchAllRecords<T>(token: string, collection: string, query: string): Promise<T[]> {
-  const perPage = 500;
-  const all: T[] = [];
-  let page = 1;
-  let totalPages = 1;
-  do {
-    const sep = query ? `${query}&` : "";
-    const json = await pbFetch<{ items: T[]; totalPages: number }>(
-      `/api/collections/${collection}/records?${sep}perPage=${perPage}&page=${page}`,
-      token,
-    );
-    all.push(...json.items);
-    totalPages = json.totalPages || 1;
-    page++;
-  } while (page <= totalPages);
-  return all;
+export type RecordPage<T> = { items: T[]; page: number; totalPages: number };
+
+async function fetchRecordPage<T>(
+  token: string,
+  collection: string,
+  query: string,
+  page: number,
+): Promise<RecordPage<T>> {
+  const json = await pbFetch<{ items: T[]; page: number; totalPages: number }>(
+    `/api/collections/${collection}/records?${query}&perPage=500&page=${page}`,
+    token,
+  );
+  return { items: json.items, page: json.page || page, totalPages: json.totalPages || 1 };
 }
 
-/** Fetches all orders, newest first. */
-export async function listOrders(token: string): Promise<OrderRecord[]> {
-  return fetchAllRecords<OrderRecord>(token, "orders", "sort=-placed_at,id");
-}
+export const listOrdersPage = (token: string, page: number) =>
+  fetchRecordPage<OrderRecord>(token, "orders", "sort=-placed_at,-id", page);
 
-export async function listOrderItems(token: string): Promise<OrderItemRecord[]> {
-  return fetchAllRecords<OrderItemRecord>(token, "order_items", "sort=id&expand=article");
-}
+export const listOrderItemsPage = (token: string, page: number) =>
+  fetchRecordPage<OrderItemRecord>(token, "order_items", "sort=-created,-id&expand=article", page);
 
-export async function listLogs(token: string): Promise<LogRecord[]> {
-  return fetchAllRecords<LogRecord>(token, "logs", "sort=-created,id");
-}
+export const listLogsPage = (token: string, page: number) =>
+  fetchRecordPage<LogRecord>(token, "logs", "sort=-created,-id", page);
 
 export async function updateOrder(
   token: string,

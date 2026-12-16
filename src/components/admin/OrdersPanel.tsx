@@ -6,6 +6,12 @@ import { fmtDateTime, fmtMoney, RangeMode } from "@/lib/adminFormat";
 import { EnrichedOrder } from "@/types/admin";
 import { readyBadge, pickedBadge, readyIcon, pickedIcon } from "@/components/admin/badges";
 import { cn } from "@/lib/utils";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from "@/components/ui/dropdown-menu";
 
 interface OrdersPanelProps {
   orders: EnrichedOrder[];
@@ -26,6 +32,8 @@ interface OrdersPanelProps {
   onCustomTo: (v: string) => void;
   onSelectOrder: (id: string) => void;
   onExport: () => void;
+  // "Articles per size" download; true = only the pre-order quantities
+  onExportSizes: (preOrderOnly: boolean) => void;
 }
 
 export const OrdersPanel = ({
@@ -39,6 +47,7 @@ export const OrdersPanel = ({
   onCustomTo,
   onSelectOrder,
   onExport,
+  onExportSizes,
 }: OrdersPanelProps) => {
   const { t } = useTranslation();
   const { language } = useLanguage();
@@ -76,15 +85,23 @@ export const OrdersPanel = ({
       <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 sm:gap-3 shrink-0">
         <div className="flex items-center gap-2">
           <h2 className="m-0 text-[15px] sm:text-[17px] font-semibold">{t("adminOrdersTitle")}</h2>
-          <button
-            type="button"
-            onClick={onExport}
-            title={t("adminDownloadExcel")}
-            aria-label={t("adminDownloadExcel")}
-            className="flex items-center justify-center w-7 h-7 rounded-md text-[hsl(220_13%_45%)] hover:bg-[hsl(210_30%_95%)] shrink-0"
-          >
-            <Download className="w-4 h-4" />
-          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                title={t("adminDownloadExcel")}
+                aria-label={t("adminDownloadExcel")}
+                className="flex items-center justify-center w-7 h-7 rounded-md text-[hsl(220_13%_45%)] hover:bg-[hsl(210_30%_95%)] shrink-0"
+              >
+                <Download className="w-4 h-4" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem onSelect={onExport}>{t("adminExportOrdersList")}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onExportSizes(false)}>{t("adminExportSizes")}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onExportSizes(true)}>{t("adminExportSizesPreOrder")}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
         <div className="flex gap-1.5 items-center flex-wrap">
           {presets.map((p) => (
